@@ -67,23 +67,60 @@ with st.sidebar:
     st.caption("Source: CelesTrak public General Perturbations (GP) catalogue")
     st.caption("Cache duration: 30 minutes. Use refresh to request new data.")
 
+# Do not contact CelesTrak during application startup.
+# Fetch data only after the user explicitly clicks the sidebar button.
+if "catalogue_records" not in st.session_state:
+    st.session_state.catalogue_records = None
+
+if "catalogue_group" not in st.session_state:
+    st.session_state.catalogue_group = None
+
 if refresh:
+    # Clear Streamlit's cached response only when the user requests a refresh.
     load_catalogue.clear()
 
-try:
-    with st.spinner(f"Loading {group} catalogue from CelesTrak..."):
-        all_records = load_catalogue(group)
-except Exception as exc:
-    st.error("Could not retrieve the orbital catalogue.")
-    st.code(str(exc))
+    try:
+        with st.spinner(f"Connecting to CelesTrak and loading {group}..."):
+            fetched_records = load_catalogue(group)
+
+        if not fetched_records:
+            st.error("The data source returned no valid TLE records.")
+        else:
+            st.session_state.catalogue_records = fetched_records
+            st.session_state.catalogue_group = group
+            st.success(
+                f"Successfully loaded {len(fetched_records):,} orbital records."
+            )
+
+    except Exception as exc:
+        st.error("Could not retrieve the orbital catalogue.")
+        st.code(f"{type(exc).__name__}: {exc}")
+        st.info(
+            "The dashboard is still available. CelesTrak could be temporarily "
+            "unavailable, rate-limiting requests, or unreachable from the app host. "
+            "Try fetching again later."
+        )
+
+all_records = st.session_state.catalogue_records
+loaded_group = st.session_state.catalogue_group
+
+if all_records is None:
     st.info(
-        "Check your internet connection and try again. CelesTrak may temporarily "
-        "rate-limit requests. The app needs access to celestrak.org."
+        "Dashboard ready. No external request is made during startup. "
+        "Choose a catalogue in Mission Control and click "
+        "'Fetch latest catalogue' to load satellite data."
+    )
+    st.stop()
+
+if loaded_group != group:
+    st.warning(
+        f"The loaded data is for '{loaded_group}'. Click "
+        "'Fetch latest catalogue' to load the selected '{group}' catalogue."
     )
     st.stop()
 
 if not all_records:
-    st.error("The data source returned no valid TLE records.")
+    st.error("The loaded catalogue contains no valid TLE records.")
     st.stop()
 
 records = all_records[:max_objects]
@@ -201,18 +238,28 @@ with tab_screen:
             options=[1, 2, 5, 10, 15],
             value=5,
         )
-        pair_limit = st.slider(
-            "Objects in screening subset",
-            min_value=2,
-            max_value=min(100, len(records)),
-            value=min(30, len(records)),
-            step=1,
-        )
+        if len(records) >= 2:
+            pair_limit = st.slider(
+                "Objects in screening subset",
+                min_value=2,
+                max_value=min(100, len(records)),
+                value=min(30, len(records)),
+                step=1,
+            )
+        else:
+            pair_limit = 0
+            st.warning(
+                "At least two valid objects are required for close-approach screening."
+            )
     st.caption(
         "Computation grows rapidly with object count and sampling frequency. "
         "Start with 20–30 objects."
     )
-    if st.button("▶ Run close-approach screen", type="primary"):
+    if st.button(
+        "▶ Run close-approach screen",
+        type="primary",
+        disabled=(len(records) < 2),
+    ):
         with st.spinner("Propagating selected objects and comparing separations..."):
             try:
                 events = screen_close_approaches(
